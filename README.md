@@ -7,27 +7,99 @@
 ```
 export default {
   async fetch(request, env, ctx) {
+    if (request.method === 'OPTIONS') {
+      return new Response(null, {
+        headers: {
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+          'Access-Control-Allow-Headers': '*',
+          'Access-Control-Max-Age': '86400',
+        },
+      });
+    }
+
     const url = new URL(request.url);
-    
     const apiUrl = `https://api.telegram.org${url.pathname}${url.search}`;
     
-    const modifiedRequest = new Request(apiUrl, {
-      method: request.method,
-      headers: request.headers,
-      body: request.body,
-      redirect: "follow"
-    });
-    
+    const isFileUpload = /\/send(Photo|Document|Video|Audio|Animation|Sticker|Voice)/.test(url.pathname);
+
     try {
+      let modifiedRequest;
+      if (isFileUpload && request.method === 'POST') {
+        const contentType = request.headers.get('content-type') || '';
+        
+        if (contentType.includes('multipart/form-data')) {
+          const headers = new Headers(request.headers);
+          headers.delete('host');
+          headers.delete('content-encoding');
+          
+          modifiedRequest = new Request(apiUrl, {
+            method: request.method,
+            headers: headers,
+            body: request.body, // поток
+            redirect: 'follow',
+          });
+        } 
+        else if (contentType.includes('application/json')) {
+          const data = await request.json();
+        } else {
+          modifiedRequest = new Request(apiUrl, {
+            method: request.method,
+            headers: request.headers,
+            body: request.body,
+            redirect: 'follow',
+          });
+        }
+      } else {
+        const headers = new Headers(request.headers);
+        headers.delete('host');
+        headers.delete('content-length');
+        modifiedRequest = new Request(apiUrl, {
+          method: request.method,
+          headers: headers,
+          body: request.body,
+          redirect: 'follow',
+        });
+      }
+
       const response = await fetch(modifiedRequest);
-      return response;
+
+      const contentType = response.headers.get('content-type') || '';
+
+      if (contentType.includes('application/json')) {
+        const data = await response.json();
+        if (!data.ok) {
+          console.error('Telegram API error:', data.description);
+        }
+        return new Response(JSON.stringify(data), {
+          status: response.status,
+          headers: {
+            'Content-Type': 'application/json',
+            'Access-Control-Allow-Origin': '*',
+          },
+        });
+      } else {
+        const newResponse = new Response(response.body, {
+          status: response.status,
+          statusText: response.statusText,
+          headers: response.headers,
+        });
+        newResponse.headers.set('Access-Control-Allow-Origin', '*');
+        return newResponse;
+      }
+
     } catch (error) {
+      console.error('Worker error:', error);
       return new Response(JSON.stringify({
         ok: false,
-        error: error.message
+        error_code: 500,
+        description: `Proxy error: ${error.message}`,
       }), {
         status: 500,
-        headers: { 'Content-Type': 'application/json' }
+        headers: {
+          'Content-Type': 'application/json',
+          'Access-Control-Allow-Origin': '*',
+        },
       });
     }
   },
